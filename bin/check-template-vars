@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: check-template-vars <config-name>
+# Example: check-template-vars config/git
+# Extracts template variables, ensures they exist, prompts if missing
+
+# Get script directory to source common library
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib-common.sh"
+
+CONFIG_DIR="${1:-}"
+
+if [[ -z "$CONFIG_DIR" ]]; then
+    echo "Usage: $0 <config-dir>" >&2
+    exit 1
+fi
+
+if [[ ! -d "$CONFIG_DIR" ]]; then
+    echo "Error: Directory '$CONFIG_DIR' not found" >&2
+    exit 1
+fi
+
+# Config name (e.g., "git" from "config/git")
+CONFIG_NAME="$(basename "$CONFIG_DIR")"
+
+# Determine config storage directory
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/cakuki-dotfiles"
+CONFIG_VAR_FILE="$CONFIG_HOME/$CONFIG_NAME"
+COMMON_VAR_FILE="$CONFIG_HOME/common"
+
+# Known variables file in repository
+KNOWN_VARS_FILE="config/.known-vars"
+
+
+# Get variable value with prompt
+prompt_for_variable() {
+    local var_name="$1"
+    local description="$2"
+    local default="$3"
+    local value=""
+
+    # Show description if available
+    if [[ -n "$description" ]]; then
+        echo "  $description" >&2
+    fi
+
+    # Build prompt with variable name and default
+    local prompt_line="  $var_name"
+    if [[ -n "$default" ]]; then
+        prompt_line="$prompt_line [$default]"
+    fi
+    prompt_line="$prompt_line: "
+
+    # Prompt user on stderr
+    echo -n "$prompt_line" >&2
+    read -r value
+
+    # Use default if empty and default is provided
+    if [[ -z "$value" && -n "$default" ]]; then
+        value="$default"
+    fi
+
+    if [[ -z "$value" ]]; then
+        echo "Error: $var_name cannot be empty" >&2
+        exit 1
+    fi
+
+    echo "$value"
+}
+
+# Store variable in config file
+store_variable() {
+    local var_name="$1"
+    local var_value="$2"
+    local var_file="$3"
+
+    mkdir -p "$(dirname "$var_file")"
+
+    # Escape special characters and quote the value
+    local escaped_value="${var_value//\\/\\\\}"  # Escape backslashes
+    escaped_value="${escaped_value//\"/\\\"}"    # Escape quotes
+    local quoted_value="\"${escaped_value}\""
+
+    # Append to file if it doesn't exist, or update if it does
+    if [[ -f "$var_file" ]] && grep -q "^${var_name}=" "$var_file"; then
+        # Update existing variable (need to escape sed delimiter)
+        local sed_safe_value="${quoted_value//|/\\|}"
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            sed -i '' "s|^${var_name}=.*|${var_name}=${sed_safe_value}|" "$var_file"
+        else
+            sed -i "s|^${var_name}=.*|${var_name}=${sed_safe_value}|" "$var_file"
+        fi
+    else
+        # Append new variable
+        echo "${var_name}=${quoted_value}" >> "$var_file"
+    fi
+
+    echo "  Stored $var_name in $var_file"
+}
+
+# Main logic
+main() {
+    echo "Checking template variables in $CONFIG_DIR..."
+
+    # Extract all variables from config files
+    local all_vars
+    all_vars=$(extract_variables "$CONFIG_DIR")
+
+    if [[ -z "$all_vars" ]]; then
+        echo "  No template variables found"
+        return 0
+    fi
+
+    # Parse vars metadata from frontmatter
+    local vars_metadata
+    vars_metadata=$(parse_vars_metadata "$CONFIG_DIR")
+
+    # Load known variables
+    local known_vars
+    known_vars=$(load_known_vars "$KNOWN_VARS_FILE")
+
+    # Load stored variables (config-specific and common)
+    local stored_vars_config stored_vars_common
+    stored_vars_config=$(load_stored_vars "$CONFIG_VAR_FILE")
+    stored_vars_common=$(load_stored_vars "$COMMON_VAR_FILE")
+
+    local missing_vars=()
+
+    # Check each variable
+    while IFS= read -r var; do
+        [[ -z "$var" ]] && continue
+
+        # Check if it's a known variable
+        if echo "$known_vars" | grep -qx "$var"; then
+            continue
+        fi
+
+        # Check if it's in config-specific storage
+        if echo "$stored_vars_config" | grep -qx "$var"; then
+            continue
+        fi
+
+        # Check if it's in common storage
+        if echo "$stored_vars_common" | grep -qx "$var"; then
+            continue
+        fi
+
+        # Variable is missing
+        missing_vars+=("$var")
+    done <<< "$all_vars"
+
+    # Prompt for missing variables
+    if [[ ${#missing_vars[@]} -gt 0 ]]; then
+        echo "  Missing variables detected, prompting for values..."
+        for var in "${missing_vars[@]}"; do
+            # Look up metadata for this variable
+            local description=""
+            local default=""
+
+            if [[ -n "$vars_metadata" ]]; then
+                while IFS=$'\t' read -r meta_name meta_desc meta_default; do
+                    if [[ "$meta_name" == "$var" ]]; then
+                        description="$meta_desc"
+                        default="$meta_default"
+                        break
+                    fi
+                done <<< "$vars_metadata"
+            fi
+
+            value=$(prompt_for_variable "$var" "$description" "$default")
+            store_variable "$var" "$value" "$CONFIG_VAR_FILE"
+        done
+    else
+        echo "  All variables are available"
+    fi
+}
+
+main

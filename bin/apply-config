@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: apply-config <config-dir>
+# Example: apply-config config/git
+
+# Get script directory to source common library
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib-common.sh"
+
+CONFIG_DIR="${1:-}"
+
+if [[ -z "$CONFIG_DIR" ]]; then
+    echo "Usage: $0 <config-dir>" >&2
+    exit 1
+fi
+
+if [[ ! -d "$CONFIG_DIR" ]]; then
+    echo "Error: Directory '$CONFIG_DIR' not found" >&2
+    exit 1
+fi
+
+# Config name (e.g., "git" from "config/git")
+CONFIG_NAME="$(basename "$CONFIG_DIR")"
+
+# Determine config storage directory
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/cakuki-dotfiles"
+CONFIG_VAR_FILE="$CONFIG_HOME/$CONFIG_NAME"
+COMMON_VAR_FILE="$CONFIG_HOME/common"
+
+# Load variables from storage
+load_variables() {
+    # Load common variables first
+    if [[ -f "$COMMON_VAR_FILE" ]]; then
+        set -a  # automatically export all variables
+        source "$COMMON_VAR_FILE"
+        set +a
+    fi
+
+    # Load config-specific variables (these override common)
+    if [[ -f "$CONFIG_VAR_FILE" ]]; then
+        set -a
+        source "$CONFIG_VAR_FILE"
+        set +a
+    fi
+}
+
+# Load variables into environment
+load_variables
+
+# Verify all required variables are set
+verify_variables() {
+    local required_vars
+    required_vars=$(extract_variables "$CONFIG_DIR")
+
+    if [[ -z "$required_vars" ]]; then
+        return 0
+    fi
+
+    local missing_vars=()
+    while IFS= read -r var; do
+        [[ -z "$var" ]] && continue
+
+        # Check if variable is set and not empty
+        if [[ -z "${!var:-}" ]]; then
+            missing_vars+=("$var")
+        fi
+    done <<< "$required_vars"
+
+    if [[ ${#missing_vars[@]} -gt 0 ]]; then
+        echo "Error: Required variables are not set:" >&2
+        printf "  - %s\n" "${missing_vars[@]}" >&2
+        echo "This is a critical error. Run 'make clean' and try again." >&2
+        exit 1
+    fi
+}
+
+# Verify all variables before proceeding
+verify_variables
+
+# Collect all target files that will be modified
+collect_targets() {
+    local targets=()
+
+    for file in "$CONFIG_DIR"/*; do
+        [[ -f "$file" ]] || continue
+        [[ "$(basename "$file")" == "Makefile" ]] && continue
+
+        # Parse frontmatter to get target
+        local target=""
+        local in_frontmatter=0
+
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^#[[:space:]]*---[[:space:]]*$ ]]; then
+                if [[ $in_frontmatter -eq 0 ]]; then
+                    in_frontmatter=1
+                    continue
+                else
+                    break
+                fi
+            fi
+
+            if [[ $in_frontmatter -eq 1 ]]; then
+                line="${line#\# }"
+
+                if [[ "$line" =~ ^target:[[:space:]]*(.+)$ ]]; then
+                    target="${BASH_REMATCH[1]}"
+                    target="${target/#\~/$HOME}"
+                    target="$(eval echo "$target")"
+                    targets+=("$target")
+                    break
+                fi
+            fi
+        done < "$file"
+    done
+
+    printf '%s\n' "${targets[@]}"
+}
+
+# Create backup before applying changes
+echo "Creating backup..."
+TARGETS=$(collect_targets)
+if [[ -n "$TARGETS" ]]; then
+    "$SCRIPT_DIR/backup-files" $TARGETS
+else
+    echo "  No target files found"
+fi
+
+# Parse YAML-style frontmatter
+parse_frontmatter() {
+    local file="$1"
+    local in_frontmatter=0
+
+    # Reset metadata variables
+    TARGET=""
+    MODE=""
+
+    while IFS= read -r line; do
+        # Check for frontmatter delimiter
+        if [[ "$line" =~ ^#[[:space:]]*---[[:space:]]*$ ]]; then
+            if [[ $in_frontmatter -eq 0 ]]; then
+                in_frontmatter=1
+                continue
+            else
+                # End of frontmatter
+                break
+            fi
+        fi
+
+        # Parse frontmatter fields
+        if [[ $in_frontmatter -eq 1 ]]; then
+            # Remove leading '# ' from line
+            line="${line#\# }"
+
+            # Parse key: value pairs
+            if [[ "$line" =~ ^target:[[:space:]]*(.+)$ ]]; then
+                TARGET="${BASH_REMATCH[1]}"
+            elif [[ "$line" =~ ^mode:[[:space:]]*(.+)$ ]]; then
+                MODE="${BASH_REMATCH[1]}"
+            fi
+        fi
+    done < "$file"
+}
+
+# Extract content without frontmatter
+extract_content() {
+    local file="$1"
+    local in_frontmatter=0
+    local frontmatter_ended=0
+    local delimiter_count=0
+    local skip_next_empty=0
+
+    while IFS= read -r line; do
+        # Check for frontmatter delimiter
+        if [[ "$line" =~ ^#[[:space:]]*---[[:space:]]*$ ]]; then
+            ((delimiter_count++))
+            if [[ $delimiter_count -eq 1 ]]; then
+                in_frontmatter=1
+                continue
+            elif [[ $delimiter_count -eq 2 ]]; then
+                frontmatter_ended=1
+                skip_next_empty=1
+                continue
+            fi
+        fi
+
+        # Skip lines inside frontmatter
+        [[ $in_frontmatter -eq 1 && $frontmatter_ended -eq 0 ]] && continue
+
+        # Skip first empty line after frontmatter
+        if [[ $skip_next_empty -eq 1 && -z "$line" ]]; then
+            skip_next_empty=0
+            continue
+        fi
+        skip_next_empty=0
+
+        # Output content after frontmatter
+        echo "$line"
+    done < "$file"
+}
+
+# Apply configuration file to target
+apply_file() {
+    local file="$1"
+
+    # Expand ~ in target path
+    TARGET="${TARGET/#\~/$HOME}"
+
+    # Expand environment variables in target path
+    TARGET="$(eval echo "$TARGET")"
+
+    if [[ -z "$TARGET" ]]; then
+        echo "  Warning: No target specified, skipping"
+        return
+    fi
+
+    echo "  Target: $TARGET"
+
+    # Extract content (skip frontmatter)
+    local content
+    content="$(extract_content "$file")"
+
+    # Create target directory if needed
+    mkdir -p "$(dirname "$TARGET")"
+
+    # Process with envsubst for variable substitution
+    # Check if envsubst is available
+    if command -v envsubst >/dev/null 2>&1; then
+        # Write content to target with envsubst (atomic operation)
+        local temp_file="${TARGET}.tmp.$$"
+        echo "$content" | envsubst > "$temp_file"
+        mv "$temp_file" "$TARGET"
+    else
+        # Fallback: direct write without substitution
+        echo "  Warning: envsubst not found, writing without variable substitution"
+        local temp_file="${TARGET}.tmp.$$"
+        echo "$content" > "$temp_file"
+        mv "$temp_file" "$TARGET"
+    fi
+
+    # Set file mode if specified
+    if [[ -n "$MODE" ]]; then
+        chmod "$MODE" "$TARGET"
+        echo "  Mode: $MODE"
+    fi
+
+    echo "  ✓ Applied"
+}
+
+# Process each file in the config directory
+for file in "$CONFIG_DIR"/*; do
+    # Skip directories and Makefiles
+    [[ -f "$file" ]] || continue
+    [[ "$(basename "$file")" == "Makefile" ]] && continue
+
+    echo "Processing: $file"
+
+    # Parse frontmatter and extract metadata
+    parse_frontmatter "$file"
+
+    # Apply the configuration file
+    apply_file "$file"
+done

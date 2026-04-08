@@ -1,0 +1,6 @@
+# Well-known environment variables that are available everywhere
+# These don't need to be prompted for or stored
+HOME
+USER
+PATH
+SHELL
