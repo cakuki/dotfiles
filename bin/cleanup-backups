@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: cleanup-backups
+# Removes backups that are newer than the current backup marker
+# (i.e., backups that have been rolled back)
+
+# Determine backup directory
+BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cakuki-dotfiles/backups"
+CURRENT_MARKER="$BACKUP_DIR/.current"
+
+# Check if backup directory exists
+if [[ ! -d "$BACKUP_DIR" ]]; then
+    echo "No backup directory found at $BACKUP_DIR"
+    exit 0
+fi
+
+# Check if current marker exists
+if [[ ! -f "$CURRENT_MARKER" ]]; then
+    echo "No current backup marker found."
+    echo "Nothing to clean up."
+    exit 0
+fi
+
+# Read current backup timestamp
+CURRENT_BACKUP=$(cat "$CURRENT_MARKER")
+
+# Check for special "fully rolled back" marker
+if [[ "$CURRENT_BACKUP" == "NONE" ]]; then
+    echo "You have rolled back to before any backups."
+    echo "All backups can be removed."
+    echo ""
+
+    # Collect all backups
+    BACKUPS_TO_DELETE=()
+    while IFS= read -r backup; do
+        [[ "$backup" =~ ^\. ]] && continue  # Skip hidden files
+        [[ -z "$backup" ]] && continue
+        BACKUPS_TO_DELETE+=("$backup")
+    done < <(ls -1 "$BACKUP_DIR" 2>/dev/null || true)
+
+    if [[ ${#BACKUPS_TO_DELETE[@]} -eq 0 ]]; then
+        echo "No backups found to delete."
+        rm "$CURRENT_MARKER"
+        exit 0
+    fi
+
+    echo "The following backups will be deleted:"
+    for backup in "${BACKUPS_TO_DELETE[@]}"; do
+        echo "  - $backup"
+    done
+    echo ""
+
+    # Confirm deletion
+    read -p "Delete all backups? (y/N) " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        echo "Cancelled."
+        exit 0
+    fi
+
+    # Delete all backups
+    for backup in "${BACKUPS_TO_DELETE[@]}"; do
+        rm -rf "$BACKUP_DIR/$backup"
+        echo "  Deleted: $backup"
+    done
+
+    # Remove marker
+    rm "$CURRENT_MARKER"
+
+    echo ""
+    echo "Cleanup completed. ${#BACKUPS_TO_DELETE[@]} backup(s) removed."
+    echo "All backups have been cleaned up."
+    exit 0
+fi
+
+echo "Current backup: $CURRENT_BACKUP"
+echo ""
+
+# Find backups newer than current (normal cleanup mode)
+BACKUPS_TO_DELETE=()
+while IFS= read -r backup; do
+    [[ "$backup" =~ ^\. ]] && continue  # Skip hidden files
+    [[ -z "$backup" ]] && continue
+
+    # Compare timestamps (lexicographic comparison works for YYYYMMDD-HHMMSS format)
+    if [[ "$backup" > "$CURRENT_BACKUP" ]]; then
+        BACKUPS_TO_DELETE+=("$backup")
+    fi
+done < <(ls -1 "$BACKUP_DIR" 2>/dev/null || true)
+
+# Check if there are any backups to delete
+if [[ ${#BACKUPS_TO_DELETE[@]} -eq 0 ]]; then
+    echo "No rolled-back backups to clean up."
+    exit 0
+fi
+
+# Show what will be deleted
+echo "The following rolled-back backups will be deleted:"
+for backup in "${BACKUPS_TO_DELETE[@]}"; do
+    echo "  - $backup"
+done
+echo ""
+
+# Confirm deletion
+read -p "Delete these backups? (y/N) " -n 1 -r
+echo
+if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    echo "Cancelled."
+    exit 0
+fi
+
+# Delete the backups
+for backup in "${BACKUPS_TO_DELETE[@]}"; do
+    rm -rf "$BACKUP_DIR/$backup"
+    echo "  Deleted: $backup"
+done
+
+echo ""
+echo "Cleanup completed. ${#BACKUPS_TO_DELETE[@]} backup(s) removed."

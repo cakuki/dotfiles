@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: rollback-config
+# Restores files from the most recent backup
+
+# Determine backup directory
+BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cakuki-dotfiles/backups"
+CURRENT_MARKER="$BACKUP_DIR/.current"
+
+# Check if backup directory exists
+if [[ ! -d "$BACKUP_DIR" ]]; then
+    echo "Error: No backups found at $BACKUP_DIR" >&2
+    exit 1
+fi
+
+# Check if current marker exists
+if [[ ! -f "$CURRENT_MARKER" ]]; then
+    echo "Error: No current backup marker found" >&2
+    echo "Available backups:"
+    ls -1 "$BACKUP_DIR" | grep -v '^\.' || echo "  None"
+    exit 1
+fi
+
+# Read current backup timestamp
+CURRENT_BACKUP=$(cat "$CURRENT_MARKER")
+CURRENT_BACKUP_DIR="$BACKUP_DIR/$CURRENT_BACKUP"
+
+if [[ ! -d "$CURRENT_BACKUP_DIR" ]]; then
+    echo "Error: Current backup directory not found: $CURRENT_BACKUP_DIR" >&2
+    exit 1
+fi
+
+echo "Rolling back from backup: $CURRENT_BACKUP"
+
+# Read manifest
+MANIFEST="$CURRENT_BACKUP_DIR/.manifest"
+if [[ ! -f "$MANIFEST" ]]; then
+    echo "Error: Manifest not found in backup" >&2
+    exit 1
+fi
+
+# Restore each file
+while IFS= read -r line; do
+    # Skip comments and empty lines
+    [[ "$line" =~ ^# ]] && continue
+    [[ -z "$line" ]] && continue
+
+    file_path="$line"
+    relative_path="${file_path#/}"
+    backup_path="$CURRENT_BACKUP_DIR/$(echo "$relative_path" | sed 's|/|__|g')"
+
+    if [[ -f "$backup_path.nonexistent" ]]; then
+        # File didn't exist before, remove it now
+        if [[ -f "$file_path" ]]; then
+            rm "$file_path"
+            echo "  Removed: $file_path"
+        fi
+    elif [[ -f "$backup_path" ]]; then
+        # Restore file from backup
+        mkdir -p "$(dirname "$file_path")"
+        cp -p "$backup_path" "$file_path"
+        echo "  Restored: $file_path"
+    else
+        echo "  Warning: Backup not found for $file_path"
+    fi
+done < <(grep -v '^#' "$MANIFEST")
+
+# Find previous backup (older than current) to update current marker
+# Sort normally and find the most recent one that's older than current
+PREV_BACKUP=$(ls -1 "$BACKUP_DIR" | grep -v '^\.' | sort | awk -v current="$CURRENT_BACKUP" '$0 < current {prev=$0} END {print prev}')
+
+if [[ -n "$PREV_BACKUP" ]]; then
+    echo "$PREV_BACKUP" > "$CURRENT_MARKER"
+    echo "Updated current backup marker to: $PREV_BACKUP"
+else
+    # No more backups - mark as fully rolled back
+    echo "NONE" > "$CURRENT_MARKER"
+    echo "Rolled back to before any backups (all backups can now be cleaned up)"
+fi
+
+echo "Rollback completed successfully"
+echo ""
+echo "Note: You may need to run 'make clean' to reset state files"
+echo ""
+echo "Tip: To remove backups that have been rolled back, run:"
+echo "  make cleanup-backups"

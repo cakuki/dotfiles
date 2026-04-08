@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: backup-files <file1> <file2> ...
+# Creates a backup of specified files before they are modified
+
+# Determine backup directory
+BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cakuki-dotfiles/backups"
+TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+BACKUP_RUN_DIR="$BACKUP_DIR/$TIMESTAMP"
+CURRENT_MARKER="$BACKUP_DIR/.current"
+
+# Create backup directory
+mkdir -p "$BACKUP_RUN_DIR"
+
+# Create manifest file
+MANIFEST="$BACKUP_RUN_DIR/.manifest"
+echo "# Backup created at $(date)" > "$MANIFEST"
+echo "# Files backed up:" >> "$MANIFEST"
+
+# Backup each file
+for file_path in "$@"; do
+    # Expand ~ and environment variables
+    file_path="${file_path/#\~/$HOME}"
+    file_path="$(eval echo "$file_path")"
+
+    echo "$file_path" >> "$MANIFEST"
+
+    # Create backup path (replace / with - in path for storage)
+    # Remove leading / to avoid double slashes
+    relative_path="${file_path#/}"
+    backup_path="$BACKUP_RUN_DIR/$(echo "$relative_path" | sed 's|/|__|g')"
+
+    if [[ -f "$file_path" ]]; then
+        # File exists, copy it
+        cp -p "$file_path" "$backup_path"
+        echo "  Backed up: $file_path"
+    elif [[ -e "$file_path" ]]; then
+        echo "  Warning: $file_path exists but is not a regular file, skipping"
+    else
+        # File doesn't exist, create marker
+        touch "$backup_path.nonexistent"
+        echo "  Marked as nonexistent: $file_path"
+    fi
+done
+
+# Update current marker to point to this backup
+echo "$TIMESTAMP" > "$CURRENT_MARKER"
+
+echo "Backup created: $BACKUP_RUN_DIR"

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: list-backups
+# Lists all backups with current backup marked with *
+
+# Determine backup directory
+BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cakuki-dotfiles/backups"
+CURRENT_MARKER="$BACKUP_DIR/.current"
+
+# Check if backup directory exists
+if [[ ! -d "$BACKUP_DIR" ]]; then
+    echo "  No backups found"
+    exit 0
+fi
+
+# Read current backup if marker exists
+CURRENT_BACKUP=""
+if [[ -f "$CURRENT_MARKER" ]]; then
+    CURRENT_BACKUP=$(cat "$CURRENT_MARKER")
+
+    # Check for special "fully rolled back" marker
+    if [[ "$CURRENT_BACKUP" == "NONE" ]]; then
+        echo "Note: Rolled back to before any backups (all backups are in the future)" >&2
+        CURRENT_BACKUP=""
+    # Verify current backup exists
+    elif [[ ! -d "$BACKUP_DIR/$CURRENT_BACKUP" ]]; then
+        echo "Warning: Current backup marker points to non-existent backup: $CURRENT_BACKUP" >&2
+        CURRENT_BACKUP=""
+    fi
+else
+    echo "Warning: No current backup marker found (.current file missing)" >&2
+fi
+
+# List all backups with marker
+FOUND_ANY=false
+while IFS= read -r backup; do
+    [[ "$backup" =~ ^\. ]] && continue  # Skip hidden files
+    [[ -z "$backup" ]] && continue
+
+    FOUND_ANY=true
+
+    # Mark current backup with *
+    if [[ "$backup" == "$CURRENT_BACKUP" ]]; then
+        echo "* $backup"
+    else
+        echo "  $backup"
+    fi
+done < <(ls -1t "$BACKUP_DIR" 2>/dev/null || true)
+
+if [[ "$FOUND_ANY" == "false" ]]; then
+    echo "  No backups found"
+fi
