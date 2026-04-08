@@ -1,0 +1,12 @@
+# ---
+# target: $HOME/.gitconfig
+# mode: 0644
+# var: USER_FULL_NAME	full name to be used in git commits	Can Kutlu Kinay
+# var: USER_EMAIL	email address to be used in git commits
+# ---
+
+[user]
+	name = ${USER_FULL_NAME}
+	email = ${USER_EMAIL}
+[core]
+	excludesfile = ${HOME}/.config/git/ignore
